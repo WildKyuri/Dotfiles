@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""pic-asm-lsp — servidor LSP mínimo para ensamblador PIC14 (MPASM/gpasm).
+
+Sin dependencias: habla JSON-RPC por stdin/stdout y usa gpasm (gputils) para
+los diagnósticos reales. Ofrece:
+
+  - diagnósticos al abrir, cambiar y guardar (errores y avisos de gpasm)
+  - autocompletado de mnemónicos, directivas, registros del .inc y etiquetas
+  - hover de instrucciones, directivas, registros y etiquetas
+  - ir a la definición de etiquetas y símbolos EQU
+  - símbolos del documento (outline) para etiquetas y constantes
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote, urlparse
+
+GPASM = os.environ.get("PIC_GPASM") or shutil.which("gpasm") or "/usr/bin/gpasm"
+HEADER_DIR = os.environ.get("PIC_HEADER_DIR", "/usr/share/gputils/header")
+
+# ---------------------------------------------------------------------------
+# Catálogo de instrucciones y directivas
+# ---------------------------------------------------------------------------
+
+MNEMONICS = {
+    "ADDWF": "Suma W y f. d=0 guarda en W, d=1 en f.",
+    "ANDWF": "AND entre W y f. d=0 → W, d=1 → f.",
+    "CLRF": "Pone f en 0 y activa Z.",
+    "CLRW": "Pone W en 0 y activa Z.",
+    "COMF": "Complemento a uno de f. d=0 → W, d=1 → f.",
+    "DECF": "Decrementa f. d=0 → W, d=1 → f.",
+    "DECFSZ": "Decrementa f y salta la siguiente si el resultado es 0.",
+    "GOTO": "Salto incondicional dentro de las 2K palabras de la página.",
+    "INCF": "Incrementa f. d=0 → W, d=1 → f.",
+    "INCFSZ": "Incrementa f y salta la siguiente si el resultado es 0.",
+    "IORWF": "OR entre W y f. d=0 → W, d=1 → f.",
+    "MOVF": "Copia f a W (d=0) o a f (d=1); actualiza Z si d=0.",
+    "MOVWF": "Copia W a f.",
+    "NOP": "No hace nada; consume un ciclo.",
+    "RLF": "Rota f a la izquierda pasando por el bit C.",
+    "RRF": "Rota f a la derecha pasando por el bit C.",
+    "SUBWF": "Resta W de f (f − W). d=0 → W, d=1 → f.",
+    "SWAPF": "Intercambia los nibbles de f. No afecta banderas.",
+    "XORWF": "XOR entre W y f. d=0 → W, d=1 → f.",
+    "BCF": "Pone a 0 el bit b de f.",
+    "BSF": "Pone a 1 el bit b de f.",
+    "BTFSC": "Salta la siguiente instrucción si el bit b de f es 0.",
+    "BTFSS": "Salta la siguiente instrucción si el bit b de f es 1.",
+    "ADDLW": "Suma un literal a W.",
+    "ANDLW": "AND entre W y un literal.",
+    "CALL": "Llama a una subrutina (guarda el retorno en la pila).",
+    "CLRWDT": "Limpia el watchdog y sus prescalers.",
+    "IORLW": "OR entre W y un literal.",
+    "MOVLW": "Carga un literal en W.",
+    "RETFIE": "Retorna de una interrupción y reactiva GIE.",
+    "RETLW": "Retorna de una subrutina cargando un literal en W.",
+    "RETURN": "Retorna de una subrutina.",
+    "SLEEP": "Entra en modo de bajo consumo hasta un reset o interrupción.",
+    "SUBLW": "Resta W de un literal (literal − W), resultado en W.",
+    "XORLW": "XOR entre W y un literal.",
+    "OPTION": "Carga W en OPTION_REG (PIC16 antiguos).",
+    "TRIS": "Carga W en el registro TRIS indicado (PIC16 antiguos).",
+    # Línea mejorada (16F1xxx)
+    "BRA": "Salto relativo incondicional.",
+    "BRW": "Salto relativo usando W como desplazamiento.",
+    "CALLW": "Llama usando W como desplazamiento.",
+    "ADDFSR": "Suma un literal al registro FSR indicado.",
+    "ASRF": "Desplaza f a la derecha con signo.",
+    "LSLF": "Desplaza f a la izquierda rellenando con 0.",
+    "LSRF": "Desplaza f a la derecha rellenando con 0.",
+    "MOVLB": "Carga un literal en BSR (banco activo).",
+    "MOVLP": "Carga un literal en PCLATH.",
+    "RESET": "Provoca un reset por software.",
+    "SUBWFB": "Resta W de f con préstamo.",
+    "ADDWFC": "Suma W y f con acarreo.",
+}
+
+DIRECTIVES = {
+    "LIST": "Configura el ensamblador; aquí se declara P=<dispositivo>.",
+    "PROCESSOR": "Declara el microcontrolador (alternativa a LIST P=).",
+    "ORG": "Fija la dirección de origen del código o de los datos.",
+    "END": "Fin del fuente; gpasm ignora lo que venga después.",
+    "EQU": "Define una constante (no reserva memoria).",
+    "SET": "Define una constante redefinible.",
+    "CBLOCK": "Inicia un bloque de variables en RAM.",
+    "ENDC": "Cierra el bloque CBLOCK.",
+    "INCLUDE": "Incluye otro archivo fuente.",
+    "__CONFIG": "Define la palabra de configuración del PIC.",
+    "__IDLOCS": "Define los bytes de identificación.",
+    "IFDEF": "Compilación condicional: si el símbolo está definido.",
+    "IFNDEF": "Compilación condicional: si el símbolo no está definido.",
+    "ELSE": "Rama alternativa de una compilación condicional.",
+    "ENDIF": "Cierra IFDEF/IFNDEF/IF.",
+    "MACRO": "Inicia la definición de una macro.",
+    "ENDM": "Cierra la definición de una macro.",
+    "BANKSEL": "Macro de Microchip: selecciona el banco del registro indicado.",
+    "PAGESEL": "Macro de Microchip: selecciona la página del destino.",
+    "DB": "Define bytes de datos en la memoria de programa.",
+    "DW": "Define palabras de datos en la memoria de programa.",
+    "RES": "Reserva bytes o palabras.",
+    "ERRORLEVEL": "Controla el nivel de errores que detiene el ensamblado.",
+    "RADIX": "Cambia la base numérica por defecto.",
+}
+
+BUILTIN_WORDS = {"W", "F", "D", "H", "B", "D'", "H'", "B'", "INDF", "FSR", "PCL", "PCLATH", "STATUS", "INTCON"}
+
+# ---------------------------------------------------------------------------
+# Utilidades
+# ---------------------------------------------------------------------------
+
+
+def log(message: str) -> None:
+    send(
+        {
+            "jsonrpc": "2.0",
+            "method": "window/logMessage",
+            "params": {"type": 3, "message": message},
+        }
+    )
+
+
+def send(obj: dict) -> None:
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+    sys.stdout.buffer.flush()
+
+
+def read_message(stream):
+    headers = {}
+    while True:
+        line = stream.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        key, _, value = line.partition(b":")
+        headers[key.strip().lower()] = value.strip()
+    try:
+        length = int(headers.get(b"content-length", b"0"))
+    except ValueError:
+        return None
+    if length <= 0:
+        return None
+    body = stream.read(length)
+    if not body:
+        return None
+    return json.loads(body.decode("utf-8"))
+
+
+def uri_to_path(uri: str) -> str:
+    parsed = urlparse(uri)
+    return unquote(parsed.path)
+
+
+def normalize_device(device: str) -> str:
+    device = device.strip().upper()
+    if device.startswith("PIC"):
+        device = device[3:]
+    return device
+
+
+def detect_device(text: str) -> str:
+    patterns = [
+        r"^[ \t]*LIST\b[^\n;]*\bP\s*=\s*([A-Za-z0-9_]+)",
+        r"^[ \t]*PROCESSOR[ \t]+([A-Za-z0-9_]+)",
+        r"#[ \t]*include[ \t]*[<\"]p([0-9A-Za-z_]+)\.inc",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+        if match:
+            return normalize_device(match.group(1))
+    return ""
+
+
+def parse_number(value: str):
+    value = value.strip().split()[0] if value.strip() else ""
+    value = value.rstrip(",")
+    match = re.fullmatch(r"[Hh]'([0-9A-Fa-f]+)'", value)
+    if match:
+        return int(match.group(1), 16)
+    match = re.fullmatch(r"[Bb]'([01]+)'", value)
+    if match:
+        return int(match.group(1), 2)
+    match = re.fullmatch(r"[Dd]'([0-9]+)'", value)
+    if match:
+        return int(match.group(1), 10)
+    match = re.fullmatch(r"0[xX]([0-9A-Fa-f]+)", value)
+    if match:
+        return int(match.group(1), 16)
+    match = re.fullmatch(r"[0-9]+", value)
+    if match:
+        return int(value, 10)
+    return None
+
+
+_REG_CACHE: dict[str, dict[str, int]] = {}
+
+
+def registers_for(device: str) -> dict[str, int]:
+    if not device:
+        return {}
+    key = device.upper()
+    if key in _REG_CACHE:
+        return _REG_CACHE[key]
+    registers: dict[str, int] = {}
+    path = os.path.join(HEADER_DIR, "p%s.inc" % key.lower())
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+[Ee][Qq][Uu]\s+([^;]+)", line)
+                if not match:
+                    continue
+                value = parse_number(match.group(2))
+                if value is not None:
+                    registers[match.group(1).upper()] = value
+    _REG_CACHE[key] = registers
+    return registers
+
+
+def labels_in(text: str) -> dict[str, int]:
+    labels: dict[str, int] = {}
+    for index, line in enumerate(text.splitlines()):
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", line)
+        if match:
+            labels.setdefault(match.group(1).upper(), index)
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+[Ee][Qq][Uu]\b", line)
+        if match:
+            labels.setdefault(match.group(1).upper(), index)
+    return labels
+
+
+def utf16_to_index(line: str, position: int) -> int:
+    """Convierte un offset UTF-16 (LSP) a índice de código Python."""
+    units = 0
+    for index, char in enumerate(line):
+        if units >= position:
+            return index
+        units += 2 if ord(char) > 0xFFFF else 1
+    return len(line)
+
+
+def word_at(text: str, line: int, character: int) -> str:
+    lines = text.splitlines()
+    if line < 0 or line >= len(lines):
+        return ""
+    content = lines[line]
+    index = utf16_to_index(content, character)
+    start = index
+    while start > 0 and (content[start - 1].isalnum() or content[start - 1] in "_.$"):
+        start -= 1
+    end = index
+    while end < len(content) and (content[end].isalnum() or content[end] in "_.$"):
+        end += 1
+    return content[start:end]
+
+
+# ---------------------------------------------------------------------------
+# Diagnósticos con gpasm
+# ---------------------------------------------------------------------------
+
+DIAG_RE = re.compile(
+    r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?P<kind>Error|Warning|Message|Info)\[(?P<code>\d+)\]\s*(?P<message>.*)$"
+)
+SEVERITY = {"Error": 1, "Warning": 2, "Message": 3, "Info": 4}
+
+
+def run_gpasm(text: str, source_path: str) -> list[dict]:
+    if not os.path.isfile(GPASM):
+        return [
+            {
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                "severity": 1,
+                "source": "pic-asm-lsp",
+                "message": "No encuentro gpasm. Instala gputils: sudo pacman -S gputils",
+            }
+        ]
+
+    source_dir = os.path.dirname(os.path.abspath(source_path)) or "."
+    # Los headers de gputils no se ensamblan solos: no tiene sentido diagnosticarlos.
+    if os.path.abspath(source_dir).startswith(os.path.abspath(HEADER_DIR)):
+        return []
+    tmpdir = tempfile.mkdtemp(prefix="pic-asm-lsp-")
+    build_dir = tmpdir
+    temp_source = os.path.join(build_dir, os.path.basename(source_path) or "buffer.asm")
+    if not temp_source.endswith(".asm"):
+        temp_source += ".asm"
+
+    try:
+        with open(temp_source, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        cmd = [
+            GPASM,
+            "-w1",
+            "-i",
+            "-ainhx32",
+            "-I",
+            source_dir,
+            "-I",
+            tmpdir,
+            "-I",
+            HEADER_DIR,
+            "-o",
+            os.path.join(build_dir, "out.hex"),
+            temp_source,
+        ]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return [
+                {
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "severity": 1,
+                    "source": "pic-asm-lsp",
+                    "message": "gpasm tardó más de 10 s; se canceló el ensamblado.",
+                }
+            ]
+
+        diagnostics: list[dict] = []
+        seen = set()
+        for raw in (result.stdout + "\n" + result.stderr).splitlines():
+            match = DIAG_RE.match(raw.strip())
+            if match:
+                line = max(0, int(match.group("line")) - 1)
+                kind = match.group("kind")
+                key = (line, match.group("code"), match.group("message"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                message = "%s[%s] %s" % (kind, match.group("code"), match.group("message"))
+                diagnostics.append(
+                    {
+                        "range": {
+                            "start": {"line": line, "character": 0},
+                            "end": {"line": line, "character": 1},
+                        },
+                        "severity": SEVERITY.get(kind, 3),
+                        "source": "gpasm",
+                        "code": match.group("code"),
+                        "message": message.strip(),
+                    }
+                )
+                continue
+
+        if result.returncode != 0 and not diagnostics:
+            detail = (result.stdout + result.stderr).strip().splitlines()
+            detail = detail[0] if detail else "gpasm terminó con errores"
+            diagnostics.append(
+                {
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "severity": 1,
+                    "source": "gpasm",
+                    "message": detail,
+                }
+            )
+        return diagnostics
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Estado de documentos
+# ---------------------------------------------------------------------------
+
+DOCS: dict[str, dict] = {}
+
+
+def publish(uri: str) -> None:
+    doc = DOCS.get(uri)
+    if not doc:
+        return
+    diagnostics = run_gpasm(doc["text"], uri_to_path(uri))
+    send(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": uri, "version": doc.get("version"), "diagnostics": diagnostics},
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Peticiones
+# ---------------------------------------------------------------------------
+
+
+def completion_result(uri: str, doc: dict) -> list[dict]:
+    device = detect_device(doc["text"])
+    items: list[dict] = []
+    seen = set()
+
+    def add(label: str, kind: int, detail: str, documentation: str = "") -> None:
+        key = label.upper()
+        if key in seen:
+            return
+        seen.add(key)
+        item = {"label": label, "kind": kind, "detail": detail}
+        if documentation:
+            item["documentation"] = {"kind": "markdown", "value": documentation}
+        items.append(item)
+
+    for name, line in labels_in(doc["text"]).items():
+        add(name, 6, "etiqueta del archivo (línea %d)" % (line + 1))
+    for name, address in registers_for(device).items():
+        add(name, 21, "símbolo del header (0x%02X)" % address)
+    for name in MNEMONICS:
+        add(name, 14, "instrucción PIC14", MNEMONICS[name])
+    for name in DIRECTIVES:
+        add(name, 14, "directiva", DIRECTIVES[name])
+    return items
+
+
+def hover_result(uri: str, doc: dict, line: int, character: int):
+    text = doc["text"]
+    word = word_at(text, line, character)
+    if not word:
+        return None
+    upper = word.upper()
+    device = detect_device(text)
+
+    if upper in MNEMONICS:
+        value = "**%s** — %s" % (upper, MNEMONICS[upper])
+    elif upper in DIRECTIVES:
+        value = "**%s** — %s" % (upper, DIRECTIVES[upper])
+    elif upper in registers_for(device):
+        address = registers_for(device)[upper]
+        value = "**%s** — símbolo definido en `p%s.inc`\n\nValor: `0x%02X` (%d)" % (
+            upper,
+            device.lower(),
+            address,
+            address,
+        )
+    elif upper in labels_in(text):
+        value = "**%s** — definida en la línea %d" % (upper, labels_in(text)[upper] + 1)
+    else:
+        return None
+
+    return {"contents": {"kind": "markdown", "value": value}}
+
+
+def definition_result(doc: dict, line: int, character: int):
+    text = doc["text"]
+    word = word_at(text, line, character)
+    if not word:
+        return None
+    pattern = re.compile(
+        r"^\s*(%s)\s*(?::|[Ee][Qq][Uu]\b)" % re.escape(word),
+        re.IGNORECASE,
+    )
+    for index, content in enumerate(text.splitlines()):
+        if pattern.match(content):
+            return {
+                "uri": doc["uri"],
+                "range": {
+                    "start": {"line": index, "character": 0},
+                    "end": {"line": index, "character": max(1, len(content))},
+                },
+            }
+    return None
+
+
+def document_symbols(doc: dict) -> list[dict]:
+    symbols = []
+    lines = doc["text"].splitlines()
+    for index, content in enumerate(lines):
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", content)
+        if match:
+            length = max(1, len(content))
+            symbols.append(
+                {
+                    "name": match.group(1),
+                    "kind": 12,
+                    "range": {
+                        "start": {"line": index, "character": 0},
+                        "end": {"line": index, "character": length},
+                    },
+                    "selectionRange": {
+                        "start": {"line": index, "character": match.start(1)},
+                        "end": {"line": index, "character": match.end(1)},
+                    },
+                }
+            )
+            continue
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([Ee][Qq][Uu])\s+([^;]+)", content)
+        if match:
+            value = parse_number(match.group(3))
+            length = max(1, len(content))
+            symbols.append(
+                {
+                    "name": match.group(1),
+                    "kind": 14,
+                    "detail": ("0x%02X" % value) if value is not None else match.group(3).strip(),
+                    "range": {
+                        "start": {"line": index, "character": 0},
+                        "end": {"line": index, "character": length},
+                    },
+                    "selectionRange": {
+                        "start": {"line": index, "character": match.start(1)},
+                        "end": {"line": index, "character": match.end(1)},
+                    },
+                }
+            )
+    return symbols
+
+
+# ---------------------------------------------------------------------------
+# Bucle LSP
+# ---------------------------------------------------------------------------
+
+
+def handle(message: dict) -> None:
+    method = message.get("method")
+    params = message.get("params") or {}
+    msg_id = message.get("id")
+
+    if method == "initialize":
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "capabilities": {
+                        "positionEncoding": "utf-16",
+                        "textDocumentSync": 1,
+                        "completionProvider": {"resolveProvider": False},
+                        "hoverProvider": True,
+                        "definitionProvider": True,
+                        "documentSymbolProvider": True,
+                    },
+                    "serverInfo": {"name": "pic-asm-lsp", "version": "1.0"},
+                },
+            }
+        )
+        return
+
+    if method == "initialized":
+        log("pic-asm-lsp activo (gpasm: %s)" % GPASM)
+        return
+
+    if method == "shutdown":
+        if msg_id is not None:
+            send({"jsonrpc": "2.0", "id": msg_id, "result": None})
+        return
+
+    if method == "exit":
+        sys.exit(0)
+
+    if method == "textDocument/didOpen":
+        item = params.get("textDocument", {})
+        uri = item.get("uri", "")
+        DOCS[uri] = {"text": item.get("text", ""), "version": item.get("version"), "uri": uri}
+        publish(uri)
+        return
+
+    if method == "textDocument/didChange":
+        item = params.get("textDocument", {})
+        uri = item.get("uri", "")
+        changes = params.get("contentChanges") or []
+        if uri in DOCS and changes:
+            DOCS[uri]["text"] = changes[-1].get("text", DOCS[uri]["text"])
+            DOCS[uri]["version"] = item.get("version")
+            publish(uri)
+        return
+
+    if method == "textDocument/didSave":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        if uri in DOCS:
+            publish(uri)
+        return
+
+    if method == "textDocument/didClose":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        DOCS.pop(uri, None)
+        send(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": {"uri": uri, "diagnostics": []},
+            }
+        )
+        return
+
+    if msg_id is None:
+        return
+
+    if method == "textDocument/completion":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        doc = DOCS.get(uri)
+        result = completion_result(uri, doc) if doc else []
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+        return
+
+    if method == "textDocument/hover":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        doc = DOCS.get(uri)
+        position = params.get("position") or {}
+        result = (
+            hover_result(uri, doc, position.get("line", 0), position.get("character", 0))
+            if doc
+            else None
+        )
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+        return
+
+    if method == "textDocument/definition":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        doc = DOCS.get(uri)
+        position = params.get("position") or {}
+        result = (
+            definition_result(doc, position.get("line", 0), position.get("character", 0))
+            if doc
+            else None
+        )
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+        return
+
+    if method == "textDocument/documentSymbol":
+        uri = (params.get("textDocument") or {}).get("uri", "")
+        doc = DOCS.get(uri)
+        result = document_symbols(doc) if doc else []
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+        return
+
+    send(
+        {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": -32601, "message": "Método no soportado: %s" % method},
+        }
+    )
+
+
+def main() -> None:
+    if not os.path.isfile(GPASM) and not shutil.which(GPASM):
+        log("Aviso: no encuentro gpasm; los diagnósticos no funcionarán.")
+    while True:
+        message = read_message(sys.stdin.buffer)
+        if message is None:
+            break
+        try:
+            handle(message)
+        except Exception as exc:  # noqa: BLE001 - un fallo no debe tumbar el servidor
+            if message.get("id") is not None:
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": {"code": -32603, "message": "Error interno: %s" % exc},
+                    }
+                )
+
+
+if __name__ == "__main__":
+    main()

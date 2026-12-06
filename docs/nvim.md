@@ -1,5 +1,5 @@
-![Workspace](./doc/img/2.png)
-![Workspace](./doc/img/3.png)
+![Workspace](./img/2.png)
+![Workspace](./img/3.png)
 
 # :city_sunset: Dotfiles
 
@@ -30,10 +30,10 @@ and work in some small projects.
 Clone the repository.
 
 ```bash
-https://github.com/WildKyuri/Dotfiles-Nvim.git
+https://github.com/WildKyuri/Dotfiles.git
 ```
 
-Move de config files into the config depending where you are working
+Copy the contents of [`configs/share/LazyVim/`](../configs/share/LazyVim) to your Neovim configuration directory:
 
 - Windows: `$env:LOCALAPPDATA\nvim\`
 - Linux: `~/.config/nvim`
@@ -50,7 +50,10 @@ nvim
 📂 Path Config
 .
 ├── init.lua
-├── LICENSE
+├── ftdetect/
+├── ftplugin/
+├── indent/
+├── syntax/
 ├── lua
 │   ├── 📂config
 │   ├── 📂keymaps
@@ -68,6 +71,7 @@ nvim
 │   │   │   ├── 🔰gitsigns.lua
 │   │   │   ├── 🔰mason.lua
 │   │   │   ├── 🔰null_ls.lua
+│   │   │   ├── 🔰pic_asm.lua
 │   │   │   ├── 🔰toggleterm.lua
 │   │   │   └── 🔰ui.lua
 │   │   ├── 🔰init.lua
@@ -96,8 +100,7 @@ nvim
 │       ├── 🔰someothers.lua
 │       ├── 🔰ui.lua
 │       └── 🔰utilities.lua
-├── 🔰README.md
-└── 🔰stylua.tom
+└── 🔰stylua.toml
 ```
 
 ## Customization
@@ -112,3 +115,21 @@ nvim
   Adding Snippets
   https://www.youtube.com/watch?v=FmHhonPjvvA&t=5s
   -->
+
+## Arduino en Neovim
+
+Mason gestiona `arduino-language-server` y `clangd`; none-ls usa `clang-format` para `.ino` al guardar o con `:LazyFormat`. Arduino CLI necesita el core de la placa y usa `~/.arduino15/arduino-cli.yaml`.
+
+El archivo principal debe llamarse igual que su carpeta (`Sketch/Sketch.ino`). Selecciona la placa en `sketch.yaml` con `arduino-cli board attach`. Ejemplo para un ESP32 Dev Module:
+
+```bash
+/usr/bin/arduino-cli board attach -b esp32:esp32:esp32 '/ruta/absoluta/Sketch'
+```
+
+Comprueba el servidor con `:LspInfo`. Los `.ino` sueltos conservan el formateo. La configuración desactiva los rangos separados de inserción y reemplazo para evitar que Arduino Language Server 0.7.7 se cierre al completar.
+
+## Ensamblador PIC14 en Neovim
+
+Con Neovim 0.11 o posterior y el ejecutable `/opt/tools-pic/pic-asm-lsp` del [paquete PIC](../tools/embedded/pic/LEEME.md), el servidor se adjunta a los archivos detectados como `pic14asm`. La detección reconoce directivas de MPASM/gpasm, cabeceras de gputils y combinaciones de mnemónicos o registros PIC.
+
+Si un `.asm` no se detecta automáticamente, `:PicAsmLsp` activa el tipo de archivo y el servidor en ese búfer. `:LspInfo` muestra el cliente `pic14asm`.

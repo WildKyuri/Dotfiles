@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -e
+
+BOARD=""
+PORT=""
+
+usage() {
+  cat <<'HELP'
+Uso: esp-upload <esp32|8266|c3> [-p PUERTO | --port PUERTO]
+Ejemplos:
+  esp-upload esp32 -p /dev/ttyACM0
+  esp-upload 8266 --port /dev/ttyUSB1
+  esp-upload -p /dev/ttyACM0 c3
+Sin -p se mantienen los puertos predeterminados originales.
+HELP
+}
+
+while (($#)); do
+  case "$1" in
+  -p | --port)
+    if (($# < 2)) || [[ -z "$2" || "$2" == -* ]]; then
+      echo "[ERROR] Falta el puerto después de $1" >&2
+      usage >&2
+      exit 2
+    fi
+    PORT="$2"
+    shift 2
+    ;;
+  --port=*)
+    PORT="${1#*=}"
+    if [[ -z "$PORT" ]]; then
+      echo "[ERROR] Puerto vacío." >&2
+      exit 2
+    fi
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  -*)
+    echo "[ERROR] Opción desconocida: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+  *)
+    if [[ -n "$BOARD" ]]; then
+      echo "[ERROR] Solo se permite indicar una placa." >&2
+      usage >&2
+      exit 2
+    fi
+    BOARD="$1"
+    shift
+    ;;
+  esac
+done
+
+case "$BOARD" in
+esp32)
+  FQBN="esp32:esp32:esp32"
+  NAME="ESP32"
+  if [[ -z "$PORT" ]]; then
+    if [[ -e /dev/ttyUSB1 ]]; then
+      echo "[!] Dos dispositivos USB-UART detectados."
+      echo "    Se asume: /dev/ttyUSB0 = ESP32; /dev/ttyUSB1 = ESP8266"
+      echo
+    fi
+    PORT="/dev/ttyUSB0"
+  fi
+  ;;
+8266 | esp8266)
+  FQBN="esp8266:esp8266:nodemcuv2"
+  NAME="ESP8266"
+  if [[ -z "$PORT" ]]; then
+    if [[ -e /dev/ttyUSB1 ]]; then
+      echo "[!] Dos dispositivos USB-UART detectados."
+      echo "    Se asume: /dev/ttyUSB0 = ESP32; /dev/ttyUSB1 = ESP8266"
+      echo
+      PORT="/dev/ttyUSB1"
+    else
+      PORT="/dev/ttyUSB0"
+    fi
+  fi
+  ;;
+c3 | esp32c3)
+  FQBN="esp32:esp32:esp32c3"
+  NAME="ESP32-C3"
+  if [[ -z "$PORT" ]]; then
+    PORT="/dev/ttyACM0"
+  fi
+  ;;
+*)
+  echo "[ERROR] Placa no válida: ${BOARD:-ninguna}" >&2
+  usage >&2
+  exit 2
+  ;;
+esac
+
+if [[ ! -e "$PORT" ]]; then
+  echo "[ERROR] No existe $PORT" >&2
+  echo "        Comprueba los puertos con: arduino-cli board list" >&2
+  exit 1
+fi
+
+echo "==> Placa:   $NAME"
+echo "==> Puerto:  $PORT"
+echo "==> FQBN:    $FQBN"
+echo
+echo "==> Compilando..."
+arduino-cli compile \
+  --fqbn "$FQBN" \
+  .
+
+echo
+echo "==> Subiendo..."
+arduino-cli upload \
+  --fqbn "$FQBN" \
+  --port "$PORT" \
+  .
+
+echo
+echo "==> Listo."

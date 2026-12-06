@@ -1,0 +1,9 @@
+// Blink: LED externo con resistencia si no hay LED integrado.
+const int led = 0;
+void setup() { pinMode(led, OUTPUT); }
+void loop() {
+  digitalWrite(led, HIGH);
+  delay(500);
+  digitalWrite(led, LOW);
+  delay(500);
+}

@@ -12,11 +12,15 @@ none_ls.setup({
     formatting.prettierd, -- JavaScript/TypeScript, HTML, CSS
     -- formatting.eslint_d,     -- JavaScript/TypeScript con ESLint
     formatting.black, -- Python
-    formatting.clang_format, -- C/C++
+    formatting.clang_format.with({ extra_filetypes = { "arduino" } }), -- C/C++ y Arduino
     formatting.csharpier, -- C#
     formatting.google_java_format, -- Java
   },
-  on_attach = function(client)
+  on_attach = function(client, bufnr)
+    -- La integración de LazyVim ya formatea Arduino al guardar.
+    if vim.bo[bufnr].filetype == "arduino" then
+      return
+    end
     if client.server_capabilities.documentFormattingProvider then
       vim.cmd([[
             augroup LspFormatting

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -e
+
+FQBN="arduino:avr:uno"
+PORT="/dev/ttyACM1"
+
+usage() {
+  echo "Uso: arduino-upload [-p PUERTO | --port PUERTO]"
+  echo "Ejemplo: arduino-upload -p /dev/ttyACM0"
+}
+
+while (($#)); do
+  case "$1" in
+  -p | --port)
+    if (($# < 2)) || [[ -z "$2" || "$2" == -* ]]; then
+      echo "[ERROR] Falta el puerto después de $1" >&2
+      usage >&2
+      exit 2
+    fi
+    PORT="$2"
+    shift 2
+    ;;
+  --port=*)
+    PORT="${1#*=}"
+    if [[ -z "$PORT" ]]; then
+      echo "[ERROR] Puerto vacío." >&2
+      exit 2
+    fi
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "[ERROR] Argumento desconocido: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+  esac
+done
+
+if [[ ! -e "$PORT" ]]; then
+  echo "[ERROR] No existe $PORT" >&2
+  echo "        Comprueba los puertos con: arduino-cli board list" >&2
+  exit 1
+fi
+
+echo "==> Placa:   Arduino UNO"
+echo "==> Puerto:  $PORT"
+echo "==> FQBN:    $FQBN"
+echo
+echo "==> Compilando Arduino Uno..."
+arduino-cli compile \
+  --fqbn "$FQBN" \
+  .
+
+echo
+echo "==> Subiendo al Arduino Uno..."
+arduino-cli upload \
+  --fqbn "$FQBN" \
+  --port "$PORT" \
+  .
+
+echo
+echo "==> Listo."

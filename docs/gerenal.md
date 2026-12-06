@@ -1,5 +1,5 @@
-![Workspace](./doc/img/2.png)
-![Workspace](./doc/img/3.png)
+![Workspace](./img/2.png)
+![Workspace](./img/3.png)
 
 # :city_sunset: Dotfiles
 

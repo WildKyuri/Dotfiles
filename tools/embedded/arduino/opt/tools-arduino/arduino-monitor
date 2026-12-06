@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Monitor serie Arduino CLI (V3): normal, cambios, campos y tolerancia.
+
+Requiere Python 3 (biblioteca estándar) y arduino-cli.
+Reconoce campos separados por | con formato Campo: valor o Campo=valor.
+Ejemplo: Distancia: 16.41 cm | IR: libre | Estado: 2
+"""
+
+import argparse
+from datetime import datetime
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+NUMBER = re.compile(r"^\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(.*?)\s*$")
+FIELD = re.compile(r"^\s*([^:=|]+?)\s*[:=]\s*(\S.*?)\s*$")
+
+
+def field_key(name):
+    """Normaliza mayúsculas y espacios, sin cambiar el nombre mostrado."""
+    return " ".join(name.casefold().split())
+
+
+def measure(value):
+    """(número, unidad, medición) o None si es texto no numérico.
+
+    Los enteros sin unidad (Estado: 2) son estados discretos; siempre se
+    notifican sus cambios. Los decimales o números con unidad admiten umbral.
+    """
+    found = NUMBER.fullmatch(value)
+    if not found:
+        return None
+    raw_number, unit = found.groups()
+    try:
+        num = float(raw_number.replace(",", "."))
+    except ValueError:
+        return None
+    if not math.isfinite(num):
+        return None
+    measured = bool(unit) or ("." in raw_number or "," in raw_number)
+    return num, unit.casefold(), measured
+
+
+class Changes:
+    def __init__(self, threshold, watched=(), timestamp=False):
+        self.threshold = threshold
+        self.watched = {field_key(name) for name in watched if name.strip()}
+        self.timestamp = timestamp
+        self.previous = {}  # key normalizada => valor del último evento presentado
+        self.last_unlabeled = None
+
+    def changed(self, key, value):
+        previous = self.previous.get(key)
+        if previous is None:
+            return True
+        old = measure(previous)
+        new = measure(value)
+        if old and new:
+            a, old_unit, old_measured = old
+            b, new_unit, new_measured = new
+            if old_unit != new_unit or old_measured != new_measured:
+                return True
+            if old_measured:
+                # Si el umbral es cero, cualquier diferencia es un evento.
+                return abs(a - b) >= self.threshold if self.threshold else a != b
+            return a != b  # Estados numéricos: 2 -> 3, siempre notificable.
+        return previous != value
+
+    def feed(self, line):
+        line = line.strip()
+        if not line:
+            return None
+        fields = []
+        for segment in line.split("|"):
+            match = FIELD.fullmatch(segment)
+            if not match:
+                fields = []
+                break
+            fields.append((match.group(1).strip(), match.group(2).strip()))
+        if fields:
+            # Una línea con campos reinicia el historial del texto libre.
+            self.last_unlabeled = None
+            changes = []
+            for name, value in fields:
+                key = field_key(name)
+                if self.watched and key not in self.watched:
+                    continue
+                if self.changed(key, value):
+                    self.previous[key] = value
+                    changes.append(f"{name}: {value}")
+            if not changes:
+                return None
+            result = " | ".join(changes)
+        else:
+            # Para texto libre sin formato 'Campo: valor', únicamente se puede
+            # eliminar la repetición exacta de líneas consecutivas.
+            if self.watched or line == self.last_unlabeled:
+                return None
+            self.last_unlabeled = line
+            result = line
+        if self.timestamp:
+            result = f"[{datetime.now():%H:%M:%S}] {result}"
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="arduino-monitor",
+        description="Monitor serie Arduino CLI con filtro opcional por cambios.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Ejemplos:
+  arduino-monitor -p /dev/ttyACM1 -b 9600
+  arduino-monitor -p /dev/ttyACM1 --changes
+  arduino-monitor -p /dev/ttyACM1 --changes --watch IR,Estado
+  arduino-monitor -p /dev/ttyACM1 --changes --delta 3 --timestamp
+
+02 (cambios generales): --changes, sin tolerancia. No requiere campos.
+03 (campos elegidos): --changes --watch IR,Estado. Admite cualquier nombre.
+04 (tolerancia): --changes --delta 3. Vigila todos los campos.
+
+Reconoce líneas como: Distancia: 16.41 cm | IR: libre | Estado: 2
+También acepta Sensor=activo | Temperatura=21.3 C.
+La tolerancia se aplica a números decimales o con unidad; enteros sin
+unidad (p. ej. Estado: 2) se tratan como estados, sin tolerancia.
+El umbral compara con la ÚLTIMA lectura mostrada, no la última recibida.
+Líneas sin campos reconocibles: quita repeticiones exactas consecutivas.
+Con --watch, esas líneas se ignoran porque no tienen nombre de campo.
+Ctrl+C cierra el monitor. Para subir un sketch, ciérralo antes.
+""",
+    )
+    parser.add_argument("-p", "--port", help="Puerto, por ejemplo /dev/ttyACM1")
+    parser.add_argument("-b", "--baud", type=int, default=9600, metavar="BAUDIOS", help="Baudios (9600 por defecto)")
+    parser.add_argument("--timestamp", action="store_true", help="Añade la hora a cada línea mostrada")
+    parser.add_argument("-q", "--quiet", action="store_true", help="Suprime los mensajes del monitor")
+    parser.add_argument("-l", "--list", action="store_true", help="Lista los puertos con Arduino CLI")
+    parser.add_argument("--changes", action="store_true", help="Muestra solo valores iniciales y cambios")
+    parser.add_argument("--delta", type=float, default=0.0, metavar="N", help="Cambio mínimo en mediciones decimales o con unidad; 0 = todo cambio (por defecto)")
+    parser.add_argument("--watch", metavar="CAMPOS", help="Campos a vigilar, separados por coma: IR,Estado; requiere --changes")
+    args = parser.parse_args()
+
+    if not shutil.which("arduino-cli"):
+        parser.error("No se encuentra arduino-cli en PATH")
+    if args.list:
+        return subprocess.call(["arduino-cli", "board", "list"])
+    if not args.port:
+        parser.error("Debes indicar el puerto con -p (o usa -l para listarlos)")
+    if args.baud <= 0:
+        parser.error("La velocidad debe ser mayor que cero")
+    if not os.path.exists(args.port):
+        parser.error(f"No existe el puerto: {args.port}")
+    if not math.isfinite(args.delta) or args.delta < 0:
+        parser.error("--delta debe ser un número finito mayor o igual a cero")
+    if args.watch and not args.changes:
+        parser.error("--watch requiere --changes")
+
+    cmd = ["arduino-cli", "monitor", "-p", args.port, "-c", f"baudrate={args.baud}"]
+    if not args.changes:
+        if args.quiet:
+            cmd.append("--quiet")
+        if args.timestamp:
+            cmd.append("--timestamp")
+        os.execvp(cmd[0], cmd)
+
+    # Filtrando: Arduino CLI no tiene un filtro por contenido, por eso leemos
+    # su salida y generamos eventos independientes para cada campo.
+    cmd.append("--quiet")
+    tracked = [x.strip() for x in (args.watch or "").split(",") if x.strip()]
+    events = Changes(args.delta, tracked, args.timestamp)
+    print(f"==> Monitor por cambios: {args.port} @ {args.baud} baudios", file=sys.stderr, flush=True)
+    if tracked:
+        print(f"==> Campos vigilados: {', '.join(tracked)}", file=sys.stderr, flush=True)
+        print("==> El monitor ignorará los campos que no estén en la lista.", file=sys.stderr, flush=True)
+    if args.delta:
+        print(f"==> Tolerancia para mediciones: {args.delta:g} (unidades del sketch)", file=sys.stderr, flush=True)
+    else:
+        print("==> Tolerancia: ninguna; se muestra cualquier cambio de valor.", file=sys.stderr, flush=True)
+    print("==> Ctrl+C para salir. Se mostrará la primera lectura y después solo cambios.\n", file=sys.stderr, flush=True)
+
+    proc = None
+    interrupted = False
+    try:
+        proc = subprocess.Popen(
+            cmd, stdin=sys.stdin, stdout=subprocess.PIPE, stderr=sys.stderr,
+            text=True, errors="replace", bufsize=1,
+        )
+        for line in proc.stdout:
+            result = events.feed(line)
+            if result is not None:
+                print(result, flush=True)
+    except KeyboardInterrupt:
+        interrupted = True
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.stdout is not None:
+                proc.stdout.close()
+    return 0 if interrupted else (proc.returncode if proc is not None else 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

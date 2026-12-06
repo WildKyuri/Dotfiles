@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# pic-asm — ensambla fuentes PIC (familia 16) con gpasm/gputils.
+# Deja el .hex listo para cargarlo en SimulIDE.
+#
+# Uso normal:
+#   pic-asm blink.asm
+#   pic-asm -p 16F877A blink.asm
+#   pic-asm --check blink.asm
+set -uo pipefail
+shopt -s nullglob
+
+GPASM="${PIC_GPASM:-gpasm}"
+HEADER_DIR="${PIC_HEADER_DIR:-/usr/share/gputils/header}"
+SIMULIDE_PICS="${PIC_SIMULIDE_PICS:-/usr/share/simulide/data/pics.xml}"
+
+err() { printf '[ERROR] %s\n' "$*" >&2; }
+
+usage() {
+  cat <<'HELP'
+Uso: pic-asm [opciones] [archivo.asm]
+
+Ensambla un fuente PIC con gpasm y genera el .hex para SimulIDE.
+
+Opciones:
+  -p, --processor DEV   Fuerza el dispositivo (ej. 16F877A). Por defecto se lee
+                        de "LIST P=..." o "PROCESSOR" del propio fuente.
+  -o, --output RUTA     Ruta del .hex de salida.
+      --check           Solo valida: ensambla en un directorio temporal y no
+                        deja artefactos en el proyecto.
+      --clean           Borra .hex, .lst, .cod, .o y .map del fuente indicado.
+      --devices         Lista los PIC16 que simula SimulIDE (data/pics.xml).
+      --gpasm-devices   Lista los PIC16 que gpasm puede ensamblar (.inc).
+  -h, --help            Muestra esta ayuda.
+      --version         Muestra la versión de gpasm y de este script.
+
+Ejemplos:
+  pic-asm blink.asm
+  pic-asm -p 16F84A led.asm
+  pic-asm --check principal.asm
+  pic-asm --clean principal.asm
+
+Si no indicas archivo y en la carpeta hay un solo .asm, se usa ese.
+HELP
+}
+
+print_columns() {
+  local cols="${1:-6}" i=0 item
+  while IFS= read -r item; do
+    [[ -z "$item" ]] && continue
+    printf '  %-12s' "$item"
+    i=$((i + 1))
+    if (( i % cols == 0 )); then printf '\n'; fi
+  done
+  if (( i % cols != 0 )); then printf '\n'; fi
+}
+
+list_simulide_devices() {
+  if [[ ! -r "$SIMULIDE_PICS" ]]; then
+    err "No existe $SIMULIDE_PICS. ¿Está instalado SimulIDE?"
+    return 1
+  fi
+  echo "PIC16 simulados por SimulIDE (según $SIMULIDE_PICS):"
+  echo
+  grep -o 'name="p16[Ff][^"]*"' "$SIMULIDE_PICS" \
+    | sed 's/name="p//; s/"$//' \
+    | tr '[:lower:]' '[:upper:]' \
+    | sort -u \
+    | print_columns 6
+  echo
+  echo "Nota: SimulIDE usa los nombres sin la «A» final. Un .hex para 16F877A"
+  echo "      se carga en el modelo p16F877."
+}
+
+list_gpasm_devices() {
+  if [[ ! -d "$HEADER_DIR" ]]; then
+    err "No existe $HEADER_DIR. Instala gputils: sudo pacman -S gputils"
+    return 1
+  fi
+  echo "PIC16 que gpasm puede ensamblar (headers en $HEADER_DIR):"
+  echo
+  find "$HEADER_DIR" -maxdepth 1 -type f -name 'p16*.inc' -printf '%f\n' \
+    | sed 's/^p//; s/\.inc$//' \
+    | tr '[:lower:]' '[:upper:]' \
+    | sort -u \
+    | print_columns 6
+}
+
+detect_device() {
+  local file="$1" dev=""
+  # LIST P=16F877A  (puede haber más directivas en la misma línea)
+  dev="$(sed -nE 's/^[[:space:]]*LIST[[:space:]]+.*P[[:space:]]*=[[:space:]]*([A-Za-z0-9_]+).*/\1/ip' "$file" | head -n1)"
+  if [[ -z "$dev" ]]; then
+    # PROCESSOR 16F877A
+    dev="$(sed -nE 's/^[[:space:]]*PROCESSOR[[:space:]]+([A-Za-z0-9_]+).*/\1/ip' "$file" | head -n1)"
+  fi
+  if [[ -z "$dev" ]]; then
+    # #include <p16f877a.inc>
+    dev="$(sed -nE 's|^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]p([0-9A-Za-z_]+)\.inc[>"].*|\1|ip' "$file" | head -n1)"
+  fi
+  dev="${dev^^}"
+  dev="${dev#PIC}"
+  printf '%s' "$dev"
+}
+
+main() {
+  local processor="" out="" check=0 clean=0 src=""
+
+  while (( $# )); do
+    case "$1" in
+      -p|--processor)
+        if (( $# < 2 )) || [[ -z "${2:-}" || "$2" == -* ]]; then
+          err "Falta el dispositivo después de $1"
+          return 2
+        fi
+        processor="${2^^}"; processor="${processor#PIC}"
+        shift 2
+        ;;
+      --processor=*) processor="${1#*=}"; processor="${processor^^}"; processor="${processor#PIC}"; shift ;;
+      -o|--output)
+        if (( $# < 2 )) || [[ -z "${2:-}" ]]; then
+          err "Falta la ruta después de $1"; return 2
+        fi
+        out="$2"; shift 2
+        ;;
+      --output=*) out="${1#*=}"; shift ;;
+      --check) check=1; shift ;;
+      --clean) clean=1; shift ;;
+      --devices) list_simulide_devices; return $? ;;
+      --gpasm-devices) list_gpasm_devices; return $? ;;
+      -h|--help) usage; return 0 ;;
+      --version)
+        "$GPASM" -v 2>&1 | head -n1
+        echo "pic-asm 1.0"
+        return 0
+        ;;
+      --) shift; break ;;
+      -*) err "Opción desconocida: $1"; usage >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+
+  if [[ -n "${1:-}" ]]; then
+    src="$1"
+  else
+    local found=( *.asm )
+    if (( ${#found[@]} == 0 )); then
+      err "No hay ningún .asm en $(pwd) y no indicaste archivo."
+      return 2
+    elif (( ${#found[@]} > 1 )); then
+      err "Hay varios .asm en $(pwd); indica cuál:"
+      printf '        %s\n' "${found[@]}" >&2
+      return 2
+    fi
+    src="${found[0]}"
+  fi
+
+  if [[ ! -f "$src" ]]; then
+    err "No existe el archivo: $src"
+    return 2
+  fi
+
+  local src_dir src_name base device
+  src_dir="$(cd -- "$(dirname -- "$src")" && pwd)"
+  src="$(realpath -- "$src")"
+  src_name="$(basename -- "$src")"
+  base="${src_name%.*}"
+  device="$(detect_device "$src")"
+
+  if [[ -n "$processor" ]]; then
+    device="$processor"
+  fi
+
+  if (( clean )); then
+    local removed=0 f
+    for f in "$src_dir/$base".{hex,lst,cod,o,map,dct}; do
+      if [[ -f "$f" ]]; then
+        rm -f -- "$f"
+        echo "Borrado: $f"
+        removed=1
+      fi
+    done
+    (( removed )) || echo "No había artefactos de $base en $src_dir"
+    return 0
+  fi
+
+  if [[ "$device" == "" ]]; then
+    err "No pude detectar el dispositivo en $src_name."
+    echo "        Agrega «LIST P=16F877A» al fuente o usa: pic-asm -p 16F877A $src_name" >&2
+    return 2
+  fi
+
+  if ! command -v "$GPASM" >/dev/null 2>&1; then
+    err "No encuentro gpasm. Instala gputils: sudo pacman -S gputils"
+    return 1
+  fi
+
+  local -a args=(-L -w1 -i -ainhx32 -I "$src_dir" -I "$HEADER_DIR")
+  [[ -n "$processor" ]] && args+=(-p "$processor")
+
+  local tmpdir="" out_path
+  if (( check )); then
+    tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/pic-asm.XXXXXX")"
+    out_path="$tmpdir/$base.hex"
+  else
+    out_path="${out:-$src_dir/$base.hex}"
+  fi
+
+  local salida rc
+  salida="$("$GPASM" "${args[@]}" -o "$out_path" "$src" 2>&1)"
+  rc=$?
+  [[ -n "$salida" ]] && printf '%s\n' "$salida"
+
+  if (( rc != 0 )); then
+    err "gpasm terminó con errores (código $rc). No se generó el .hex."
+    [[ -n "$tmpdir" ]] && rm -rf -- "$tmpdir"
+    return "$rc"
+  fi
+
+  if [[ ! -s "$out_path" ]]; then
+    err "gpasm no generó el .hex esperado: $out_path"
+    [[ -n "$tmpdir" ]] && rm -rf -- "$tmpdir"
+    return 1
+  fi
+
+  local bytes
+  bytes="$(wc -c < "$out_path" | tr -d ' ')"
+  echo
+  echo "==> Dispositivo: $device"
+  echo "==> Fuente:      $src"
+  if (( check )); then
+    echo "==> Resultado:   OK (sin artefactos: modo --check)"
+  else
+    echo "==> Hex:         $out_path ($bytes bytes)"
+    echo "==> SimulIDE:    clic derecho en el PIC -> Load firmware -> $base.hex"
+  fi
+  [[ -n "$tmpdir" ]] && rm -rf -- "$tmpdir"
+  return 0
+}
+
+main "$@"

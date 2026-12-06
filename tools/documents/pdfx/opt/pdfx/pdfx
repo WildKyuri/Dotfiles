@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -u
+base=$(dirname "$(readlink -f -- "$0")")
+for module in common help convert merge extract split info; do
+  source "$base/modules/$module.sh" || exit 1
+done
+trap 'printf "\n[!] Saliendo...\n"; exit 130' INT
+mode= output= range= block=1
+while getopts ':cuesb:ir:o:h' arg; do
+ case "$arg" in
+ c|u|e|s|b|i) [[ -z $mode ]] || die 'Selecciona una sola operación'; mode=$arg; [[ $arg != b ]] || block=$OPTARG;;
+ r) range=$OPTARG;; o) output=$OPTARG;; h) helpPanel; exit 0;; *) die 'Argumento inválido. Consulta pdfx -h';;
+ esac
+done
+shift "$((OPTIND-1))"
+[[ -n $mode ]] || { helpPanel; exit 0; }
+(( $# > 0 )) || die 'Faltan archivos de entrada'
+[[ -z $range || $mode == e ]] || die '-r solo se usa con -e'
+[[ $mode != i || -z $output ]] || die '-i no admite -o'
+inputs=()
+for f in "$@"; do [[ -f $f && -r $f ]] || die "Archivo no legible: $f"; inputs+=("$(realpath -- "$f")"); done
+case $mode in
+ c) convertirPDF "${inputs[@]}";; u) unirPDF "${inputs[@]}";; e) extraerPDF "${inputs[@]}";; s|b) dividirPDF "${inputs[@]}";; i) infoPDF "${inputs[@]}";;
+esac

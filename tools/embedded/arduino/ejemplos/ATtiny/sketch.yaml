@@ -1,0 +1,1 @@
+default_fqbn: diy_attiny:avr:attiny85_diy:clock=8MHz,boot=none

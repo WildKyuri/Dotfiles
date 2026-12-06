@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Muestra las placas y los puertos detectados por Arduino CLI."""
+
+import json
+import shutil
+import subprocess
+import sys
+
+
+def main():
+    if len(sys.argv) > 1:
+        if len(sys.argv) == 2 and sys.argv[1] in ('-h', '--help'):
+            print('Uso: arduino-ports')
+            print('Lista puertos, placas compatibles y FQBN detectados por Arduino CLI.')
+            return 0
+        print('[ERROR] Este comando no acepta argumentos. Usa --help.', file=sys.stderr)
+        return 2
+
+    if not shutil.which('arduino-cli'):
+        print('[ERROR] No se encontró arduino-cli en el PATH.', file=sys.stderr)
+        print('        En Arch: sudo pacman -S --needed arduino-cli', file=sys.stderr)
+        return 1
+
+    try:
+        result = subprocess.run(
+            ['arduino-cli', 'board', 'list', '--format', 'json'],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        print(f'[ERROR] No se pudo ejecutar arduino-cli: {exc}', file=sys.stderr)
+        return 1
+
+    if result.returncode:
+        print('[ERROR] Falló la consulta de puertos:', file=sys.stderr)
+        print((result.stderr or result.stdout).strip(), file=sys.stderr)
+        return result.returncode
+
+    try:
+        response = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print('[ERROR] Arduino CLI no devolvió JSON válido.', file=sys.stderr)
+        print(result.stdout[:500], file=sys.stderr)
+        return 1
+
+    if isinstance(response, list):
+        detected = response
+    elif isinstance(response, dict):
+        detected = response.get('detected_ports', response.get('ports', [])) or []
+    else:
+        detected = []
+
+    rows = []
+    devices = 0
+    ambiguous = False
+
+    for entry in detected:
+        if not isinstance(entry, dict):
+            continue
+        port_info = entry.get('port', entry)
+        if isinstance(port_info, str):
+            port_info = {'address': port_info}
+        if not isinstance(port_info, dict):
+            port_info = {}
+        address = port_info.get('address') or port_info.get('label') or '(sin puerto)'
+        devices += 1
+
+        boards = entry.get('matching_boards') or []
+        if isinstance(boards, dict):
+            boards = [boards]
+        if not boards:
+            rows.append((address, '(no identificada)', '-'))
+        else:
+            if len(boards) > 1:
+                ambiguous = True
+            for i, board in enumerate(boards):
+                if not isinstance(board, dict):
+                    continue
+                rows.append((address if i == 0 else '',
+                             board.get('name') or '(sin nombre)',
+                             board.get('fqbn') or '-'))
+
+    if not rows:
+        print('No se detectaron puertos o placas conectadas.')
+        print('Conecta una placa y vuelve a ejecutar: arduino-ports')
+        return 0
+
+    headers = ('PUERTO', 'PLACA / PERFIL', 'FQBN')
+    widths = [max(len(str(item[i])) for item in [headers, *rows]) for i in range(3)]
+    fmt = '  '.join('{:<%d}' % width for width in widths)
+    print(f'Placas y puertos detectados ({devices} puerto(s)):\n')
+    print(fmt.format(*headers))
+    print('  '.join('-' * width for width in widths))
+    for row in rows:
+        print(fmt.format(*row).rstrip())
+
+    if ambiguous:
+        print('\nNota: varios perfiles en el mismo puerto son posibles identificaciones')
+        print('      de una sola placa, no dispositivos físicos diferentes.')
+    print('\nEjemplo para cargar: esp-upload esp32 -p /dev/ttyACM0')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
