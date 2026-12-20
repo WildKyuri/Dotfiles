@@ -27,7 +27,7 @@ documentation.
 | --- | --- | --- |
 | Desktop | Caelestia layer for Hyprland, standalone Hyprland profiles, Waybar, EWW, Rofi, SwayNC | [`configs/arch`](./configs/arch) |
 | Editor | LazyVim-based Neovim configuration with LSP, DAP, snippets and embedded tooling | [`configs/share/LazyVim`](./configs/share/LazyVim) |
-| Terminal | zsh, Powerlevel10k, Kitty, WezTerm, Windows Terminal, Kanata, fastfetch | [`configs/arch/zsh`](./configs/arch/zsh), [`configs/arch/kitty`](./configs/arch/kitty), [`configs/windows`](./configs/windows) |
+| Terminal | Fish, zsh, Powerlevel10k, Kitty, WezTerm, Windows Terminal, Kanata, fastfetch | [`configs/arch/fish`](./configs/arch/fish), [`configs/arch/zsh`](./configs/arch/zsh), [`configs/arch/kitty`](./configs/arch/kitty), [`configs/windows`](./configs/windows) |
 | Embedded | Arduino/ESP/ATtiny upload helpers, PIC16 assembler and language server | [`tools/embedded`](./tools/embedded) |
 | Documents | PDFX command-line suite for converting, merging, extracting and splitting PDFs | [`tools/documents/pdfx`](./tools/documents/pdfx) |
 | Maintenance | Arch/AUR and Caelestia update and rebuild helper | [`tools/system/caelestia-updater`](./tools/system/caelestia-updater) |
@@ -46,6 +46,7 @@ Dotfiles/
 │   │   ├── rofi/            # launcher themes and wallust integration
 │   │   ├── swaync/          # notification center configuration
 │   │   ├── kitty/           # Kitty terminal and theme collection
+│   │   ├── fish/            # Fish startup config, plugins and Obsidian helpers
 │   │   ├── zsh/             # zshrc, Powerlevel10k prompts and plugin sources
 │   │   ├── yazi/            # Yazi file manager theme
 │   │   ├── wiremix/         # WireMix audio mixer theme
@@ -193,6 +194,35 @@ let LazyVim install the plugins. Requirements are documented in
 `fd`, `fzf`, `ripgrep` and a C compiler for Windows.
 
 ## Terminal & Shell
+
+### Fish
+
+[`configs/arch/fish`](./configs/arch/fish) mirrors the Fish configuration for the
+Arch workstation. It belongs under `arch/` because the startup file includes
+Pacman abbreviations, Caelestia integration and aliases for tools installed in
+`/opt`. It includes `config.fish`, the `fish_plugins` manifest, the Autopair and
+Sudope plugin files, and the autoloaded functions in `functions/`.
+
+| Commands | What they do |
+| --- | --- |
+| `o`, `onote`, `orecent`, `osearch`, `oedit` | Open the Obsidian menu, browse recent or existing notes, search their contents and edit in Neovim |
+| `onew`, `orename`, `omove`, `odel`, `orestore` | Create, rename, move, trash and restore notes |
+| `oexport`, `odoctor` | Export notes to PDF and diagnose the Obsidian CLI setup |
+| `ardu`, `picas` | Open Fish menus for the [Arduino](./tools/embedded/arduino/LEEME.md) and [PIC16](./tools/embedded/pic/LEEME.md) toolchains |
+
+Review and merge `config.fish`, `conf.d/`, `functions/` and `fish_plugins` into
+`~/.config/fish/`. `fish_variables`, local backups and credentials are excluded.
+The Obsidian helpers use the Obsidian CLI and `fzf`; text search uses `ripgrep`
+and editing uses Neovim. Check the active vault before using commands that change
+notes when more than one vault is open. `oexport` also needs Python 3 and Better
+Export PDF in a running Obsidian instance. Keep its JavaScript and Python helpers
+alongside the Fish functions under `~/.config/fish/functions/`. Export temporarily
+changes a note's CSS classes and can replace an existing PDF at the output path.
+
+The bundled plugin notices are in [`THIRD-PARTY-LICENSES`](./configs/arch/fish/THIRD-PARTY-LICENSES).
+Verification covered syntax, Fish autoload paths, vault lookup with
+`OBSIDIAN_VAULT`, and CSS changes and restoration on a temporary note. Live
+Obsidian exports and hardware workflows were not run.
 
 ### zsh
 
