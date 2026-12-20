@@ -151,3 +151,14 @@ keymap.set("n", "<leader>gp", ":Gitsigns preview_hunk<CR>", opts)
 keymap.set("n", "<S-l>", function()
   require("snipe").open_buffer_menu()
 end, opts)
+
+-- =========================================================
+-- Minuet (autocompletado fantasma)
+-- =========================================================
+local minuet_toggle = "<cmd>Minuet virtualtext toggle<cr>"
+keymap.set({ "n", "i" }, "<A-t>", minuet_toggle, {
+  desc = "Toggle AI autocomplete (buffer)",
+})
+keymap.set("n", "mt", minuet_toggle, {
+  desc = "Toggle AI autocomplete (buffer)",
+})
