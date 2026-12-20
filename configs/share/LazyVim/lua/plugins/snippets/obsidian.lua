@@ -68,7 +68,7 @@ ls.add_snippets("markdown", {
     t({ "", "" }),
     t({
       "",
-      "!include https://raw.githubusercontent.com/WildKyuri/Dotfiles/refs/heads/main/configs/plantuml/aurora.puml",
+      "!include https://raw.githubusercontent.com/WildKyuri/Dotfiles/refs/heads/main/configs/plantUML/aurora.puml",
     }),
     t({ "", "" }),
     i(1, "contenido"),
