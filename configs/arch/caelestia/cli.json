@@ -1,0 +1,86 @@
+{
+  "toggles": {
+    "communication": {
+      "whatsie": {
+        "enable": true,
+        "match": [
+          {
+            "class": "whatsie"
+          }
+        ],
+        "command": [
+          "whatsie"
+        ],
+        "move": true
+      },
+      "discord": {
+        "enable": false
+      },
+      "rustcord": {
+        "enable": true,
+        "match": [
+          {
+            "class": "rustcord"
+          }
+        ],
+        "command": [
+          "rustcord"
+        ],
+        "move": true
+      }
+    },
+    "music": {
+      "spotify": {
+        "enable": true,
+        "match": [
+          {
+            "class": "Spotify"
+          },
+          {
+            "initialTitle": "spotify"
+          },
+          {
+            "initialTitle": "Spotify"
+          },
+          {
+            "initialTitle": "Spotify Free"
+          }
+        ],
+        "command": [
+          "spotify"
+        ],
+        "move": true
+      }
+    },
+    "todo": {
+      "todoist": {
+        "enable": false
+      },
+      "obsidian": {
+        "enable": false,
+        "match": [
+          {
+            "class": "obsidian"
+          }
+        ],
+        "command": [
+          "obsidian"
+        ],
+        "move": true
+      },
+      "aether": {
+        "enable": true,
+        "match": [
+          {
+            "class": "aether",
+            "title": "· Aether"
+          }
+        ],
+        "command": [
+          "aether.desktop"
+        ],
+        "move": true
+      }
+    }
+  }
+}

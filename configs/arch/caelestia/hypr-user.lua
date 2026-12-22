@@ -94,6 +94,129 @@ hl.bind("SUPER + SHIFT + 3", hl.dsp.window.move({ workspace = "special:todo" }))
 hl.bind("SUPER + SHIFT + 4", hl.dsp.window.move({ workspace = "special:special" }))
 hl.bind("SUPER + SHIFT + 5", hl.dsp.window.move({ workspace = "special:sysmon" }))
 
+-- ============================================================
+-- SUPER + 3 → Obsidian en special:todo
+-- El toggle por defecto de Caelestia (cli.json + place_apps en
+-- utils/functions.lua) mueve TODAS las ventanas con clase
+-- "obsidian" al especial, incluidas las desprendidas en otros
+-- monitores, y al ocultar el especial desaparecen de la vista.
+-- Esta versión solo muestra/oculta el especial y, como mucho,
+-- recoloca una única ventana. Nunca arrastra ventanas extra.
+-- ============================================================
+
+-- hl.unbind("SUPER + 3")
+--
+-- local todo_ws = "special:todo"
+--
+-- local function is_obsidian(win)
+-- 	local class = win and win.class and win.class:lower() or ""
+-- 	return class:find("obsidian", 1, true) ~= nil
+-- end
+--
+-- local function obsidian_windows()
+-- 	local found = {}
+--
+-- 	for _, win in ipairs(hl.get_windows() or {}) do
+-- 		if is_obsidian(win) then
+-- 			found[#found + 1] = win
+-- 		end
+-- 	end
+--
+-- 	return found
+-- end
+--
+-- local function obsidian_in_todo()
+-- 	for _, win in ipairs(obsidian_windows()) do
+-- 		if win.workspace and win.workspace.name == todo_ws then
+-- 			return true
+-- 		end
+-- 	end
+--
+-- 	return false
+-- end
+--
+-- hl.bind("SUPER + 3", function()
+-- 	local active = hl.get_active_special_workspace()
+--
+-- 	-- Ya visible: solo ocultarlo, sin tocar ninguna ventana.
+-- 	if active and active.name == todo_ws then
+-- 		hl.dispatch(hl.dsp.workspace.toggle_special("todo"))
+-- 		return
+-- 	end
+--
+-- 	-- Mostrar el especial antes de colocar nada.
+-- 	hl.dispatch(hl.dsp.focus({ workspace = todo_ws }))
+--
+-- 	-- Si Obsidian ya vive dentro del especial, no mover nada más.
+-- 	if obsidian_in_todo() then
+-- 		return
+-- 	end
+--
+-- 	local windows = obsidian_windows()
+--
+-- 	if #windows == 0 then
+-- 		-- No hay Obsidian abierto: lanzarlo dentro del especial.
+-- 		hl.dispatch(hl.dsp.exec_cmd("obsidian", { workspace = todo_ws }))
+-- 	elseif #windows == 1 then
+-- 		-- Una sola ventana: es la principal, se puede mover.
+-- 		hl.dispatch(hl.dsp.window.move({ window = windows[1], workspace = todo_ws, follow = false }))
+-- 	end
+-- 	-- Varias ventanas y ninguna dentro del especial: no se mueve nada
+-- 	-- para no arrastrar ventanas desprendidas. Usa SUPER+SHIFT+3 si
+-- 	-- quieres mover manualmente la que tengas enfocada.
+-- end)
+
+--------------------------------------------------------
+--------------------------------------------------------
+-- ============================================================
+-- SUPER + 3 → Aether en special:todo
+-- ============================================================
+
+hl.unbind("SUPER + 3")
+
+local todo_ws = "special:todo"
+
+-- Comparación exacta para no atrapar a "aether-ink"
+local function find_aether()
+	local first = nil
+
+	for _, win in ipairs(hl.get_windows() or {}) do
+		if win.class == "aether" then
+			if win.workspace and win.workspace.name == todo_ws then
+				return win, true
+			end
+			first = first or win
+		end
+	end
+
+	return first, false
+end
+
+hl.bind("SUPER + 3", function()
+	local active = hl.get_active_special_workspace()
+
+	-- Ya visible: solo ocultarlo
+	if active and active.name == todo_ws then
+		hl.dispatch(hl.dsp.workspace.toggle_special("todo"))
+		return
+	end
+
+	hl.dispatch(hl.dsp.focus({ workspace = todo_ws }))
+
+	local win, in_todo = find_aether()
+
+	if in_todo then
+		return
+	end
+
+	if win then
+		hl.dispatch(hl.dsp.window.move({ window = win, workspace = todo_ws, follow = false }))
+	else
+		-- hl.dispatch(hl.dsp.exec_cmd("app2unit -- aether.desktop", { workspace = todo_ws }))
+		hl.dispatch(hl.dsp.exec_cmd("gtk-launch aether", { workspace = todo_ws }))
+	end
+end)
+
 -- Mouse move/resize aliases.
 hl.bind("ALT + mouse:272", hl.dsp.window.drag(), mouse)
 hl.bind("ALT + mouse:273", hl.dsp.window.resize(), mouse)
@@ -222,6 +345,13 @@ hl.window_rule({
 	center = true,
 })
 
+hl.window_rule({
+	match = { class = "^(simulide)$", title = "^(Abrir|Guardar|Cargar|Open|Save).*" },
+	float = true,
+	center = true,
+	size = "900 600",
+})
+
 -- ------------------------------------------------------------
 -- Workspace → monitor mapping
 -- Restored from previous Hyprland configuration.
@@ -236,7 +366,7 @@ for i = 1, 10 do
 end
 
 -- Workspaces 11-15 → DP-1
-for i = 11, 17 do
+for i = 11, 15 do
 	hl.workspace_rule({
 		workspace = tostring(i),
 		monitor = "DP-1",
@@ -244,7 +374,7 @@ for i = 11, 17 do
 end
 
 -- Workspaces 16-20 → HDMI-A-1
-for i = 18, 20 do
+for i = 16, 20 do
 	hl.workspace_rule({
 		workspace = tostring(i),
 		monitor = "HDMI-A-1",
@@ -268,7 +398,7 @@ local function cycle_normal_workspace(direction)
 		local workspaces = {}
 
 		for _, ws in pairs(hl.get_workspaces()) do
-			if not ws.special and ws.id >= 1 and ws.id <= 20 then
+			if not ws.special and type(ws.id) == "number" and ws.id >= 1 and ws.id <= 20 then
 				table.insert(workspaces, ws)
 			end
 		end
@@ -319,9 +449,13 @@ hl.bind("ALT + S", cycle_normal_workspace(1))
 local fn = require("utils.functions")
 
 -- Eww cheatsheets.
-hl.bind("SUPER + slash", hl.dsp.exec_cmd("eww open --toggle cheatsheet-popup"))
+hl.bind("SUPER + 0", hl.dsp.exec_cmd("eww open --toggle cheatsheet-popup"))
 
-hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("eww open --toggle nvim-cheatsheet-popup"))
+hl.bind("SUPER + 9", hl.dsp.exec_cmd("eww open --toggle nvim-cheatsheet-popup"))
+
+hl.bind("SUPER + 8", hl.dsp.exec_cmd("eww open --toggle cheatsheet-personal-popup"))
+
+hl.bind("SUPER + 7", hl.dsp.exec_cmd("eww open --toggle cheatsheet-sakura-popup"))
 
 -- DroidCam.
 hl.bind("F12", hl.dsp.exec_cmd("/opt/droidcam/droidcamx capture"))
@@ -330,6 +464,9 @@ hl.bind("SUPER + SHIFT + F12", hl.dsp.exec_cmd("/opt/droidcam/droidcamx photo"))
 
 -- Exit Hyprland.
 hl.bind("SUPER + SHIFT + Q", hl.dsp.exec_cmd("hyprshutdown"))
+
+-- Whatsie
+hl.bind("SUPER + W", hl.dsp.exec_cmd("whatsie"))
 
 -- ------------------------------------------------------------
 -- Move floating windows with ALT + CTRL + arrows.
